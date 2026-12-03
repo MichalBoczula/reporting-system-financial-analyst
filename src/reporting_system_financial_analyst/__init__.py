@@ -1,1 +1,5 @@
-"""Financial reconciliation and period comparisons for board reporting."""
+"""Financial reporting specialist."""
+
+from .analysis import analyze
+
+__all__ = ["analyze"]

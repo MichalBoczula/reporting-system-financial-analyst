@@ -9,7 +9,9 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      RS_CONTRACT_DIR: .sources/supervisor/contracts/v1
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -19,7 +21,33 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
-      - run: uv run --locked pytest
+      - name: Fetch pinned supervisor
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-supervisor
+          ref: 845251ac867ca2cd02ab1c433988dc9b43e48bee
+          path: .sources/supervisor
+          persist-credentials: false
+          sparse-checkout: contracts/v1
+      - name: Fetch pinned sales-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-sales-analyst
+          ref: 1efebfe117e0242c3224ed9995376561db24f670
+          path: .sources/sales-analyst
+          persist-credentials: false
+      - name: Fetch pinned production-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-production-analyst
+          ref: f312d56f7111ad43289061a9ab2a89be4581e00d
+          path: .sources/production-analyst
+          persist-credentials: false
+      - name: Verify packaged financial contract
+        run: cmp "$RS_CONTRACT_DIR/handoffs.schema.json" src/reporting_system_financial_analyst/handoffs.schema.json
+      - name: Install pinned integration specialists
+        run: uv pip install .sources/sales-analyst .sources/production-analyst
+      - run: uv run --no-sync pytest
       - run: uv build
       - name: Verify the installed wheel
         run: |
