@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reporting-system-financial-analyst"
-version = "0.1.0"
+version = "0.2.0"
 description = "Financial reconciliation and period comparisons for board reporting."
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = ["jsonschema==4.26.0"]
 
 [dependency-groups]
 dev = ["pytest>=9,<10", "ruff>=0.12,<1"]
