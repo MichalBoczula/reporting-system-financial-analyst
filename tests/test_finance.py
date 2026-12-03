@@ -37,7 +37,12 @@ class FinanceTests(TestCase):
         self.assertEqual(len(metrics["delta/net_revenue_pln"]["evidence"]), 3)
 
     def test_windows_and_bounds(self):
-        for start, finish in (("2026-01", "2026-03"), ("2026-01", "2026-06"), ("2026-01", "2026-12"), ("2026-01", "2028-12")):
+        for start, finish in (
+            ("2026-01", "2026-03"),
+            ("2026-01", "2026-06"),
+            ("2026-01", "2026-12"),
+            ("2026-01", "2028-12"),
+        ):
             data = request([sale(start, "first", 1, 5), sale(finish, "last", 1, 6)])
             data["period"] = {"from_month": start, "through_month": finish}
             self.assertEqual(lookup(analyze(data))["period/net_revenue_pln"]["value"], 11)
@@ -60,9 +65,15 @@ class FinanceTests(TestCase):
         report = analyze(source(Path(os.environ["RS_CONTRACT_DIR"])))
         metrics = lookup(report)
         expected = {
-            "period/net_revenue_pln": 10510, "comparison/net_revenue_pln": 8000, "delta/net_revenue_pln": 2510,
-            "change_pct/net_revenue_pln": 31.38, "period/production_cost_pln": 18620, "period/good_units": 193,
-            "period/unit_cost_pln": 96.48, "period/investment_pln": 83000, "period/plant_investment_pln": 65000,
+            "period/net_revenue_pln": 10510,
+            "comparison/net_revenue_pln": 8000,
+            "delta/net_revenue_pln": 2510,
+            "change_pct/net_revenue_pln": 31.38,
+            "period/production_cost_pln": 18620,
+            "period/good_units": 193,
+            "period/unit_cost_pln": 96.48,
+            "period/investment_pln": 83000,
+            "period/plant_investment_pln": 65000,
             "month/2026-05/P-1002/production_cost_pln": 120,
         }
         for key, value in expected.items():

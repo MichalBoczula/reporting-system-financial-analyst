@@ -131,7 +131,12 @@ def analyze(payload: dict) -> dict:
     def finding(text, ids, classification="observation"):
         refs = source_map([r for key in ids for r in metrics[key]["evidence"]])
         findings.append(
-            {"text": text, "metric_ids": ids, "classification": classification, "evidence": [refs[k] for k in sorted(refs)]}
+            {
+                "text": text,
+                "metric_ids": ids,
+                "classification": classification,
+                "evidence": [refs[k] for k in sorted(refs)],
+            }
         )
 
     for (month, product), group in sorted(monthly.items()):
@@ -152,7 +157,14 @@ def analyze(payload: dict) -> dict:
         b, b_refs = previous or (fallback, {})
         delta = a - b if a is not None and b is not None else None
         emit("delta", key, "Change", delta, a_refs | b_refs)
-        emit("change_pct", key, "Change (%)", 100 * delta / b if b and delta is not None else None, a_refs | b_refs, percent=True)
+        emit(
+            "change_pct",
+            key,
+            "Change (%)",
+            100 * delta / b if b and delta is not None else None,
+            a_refs | b_refs,
+            percent=True,
+        )
 
     contributors = []
     for product in sorted(products["period"].keys() | products["comparison"].keys()):
@@ -160,7 +172,9 @@ def analyze(payload: dict) -> dict:
         b = products["comparison"].get(product, {}).get("net_revenue_pln", Amount())
         if a.sources or b.sources:
             diff = a.value - b.value
-            key = emit(f"contribution/{quote(product, safe='')}", "net_revenue_pln", product, diff, a.sources | b.sources)
+            key = emit(
+                f"contribution/{quote(product, safe='')}", "net_revenue_pln", product, diff, a.sources | b.sources
+            )
             contributors.append((abs(diff), product, key))
     if contributors:
         _, product, key = sorted(contributors, key=lambda x: (-x[0], x[1]))[0]
@@ -168,7 +182,9 @@ def analyze(payload: dict) -> dict:
         finding(f"Net revenue changed by PLN {metrics[total_key]['value']:,}.", [total_key])
         finding(f"{product} had the largest absolute contribution, PLN {metrics[key]['value']:,}.", [key])
         if metrics[key]["value"]:
-            finding("The departmental handoffs do not establish an operational cause for this change.", [key], "unresolved")
+            finding(
+                "The departmental handoffs do not establish an operational cause for this change.", [key], "unresolved"
+            )
     report = {"run_id": run_id, **windows, "metrics": list(metrics.values()), "findings": findings}
     OUTPUT.validate(report)
     return report
