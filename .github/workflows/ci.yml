@@ -9,7 +9,9 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      RS_CONTRACT_DIR: .sources/supervisor/contracts/v1
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -19,10 +21,76 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
-      - run: uv run --locked pytest
+      - name: Fetch pinned supervisor
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-supervisor
+          ref: 845251ac867ca2cd02ab1c433988dc9b43e48bee
+          path: .sources/supervisor
+          persist-credentials: false
+          sparse-checkout: contracts/v1
+      - name: Fetch pinned sales-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-sales-analyst
+          ref: 1efebfe117e0242c3224ed9995376561db24f670
+          path: .sources/sales-analyst
+          persist-credentials: false
+      - name: Fetch pinned production-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-production-analyst
+          ref: f312d56f7111ad43289061a9ab2a89be4581e00d
+          path: .sources/production-analyst
+          persist-credentials: false
+      - name: Verify packaged financial contract
+        run: cmp "$RS_CONTRACT_DIR/handoffs.schema.json" src/reporting_system_financial_analyst/handoffs.schema.json
+      - name: Install pinned integration specialists
+        run: uv pip install .sources/sales-analyst .sources/production-analyst
+      - run: uv run --no-sync pytest
       - run: uv build
       - name: Verify the installed wheel
         run: |
           uv venv --python 3.14 "$RUNNER_TEMP/wheel-env"
           uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*.whl
           "$RUNNER_TEMP/wheel-env/bin/python" -I -c "import reporting_system_financial_analyst"
+      - name: Record wheel integrity
+        run: (cd dist && sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ github.sha }}
+          path: |
+            dist/*.whl
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    needs: python
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: wheel-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ github.sha }}
+          path: dist
+      - name: Publish the tested wheel by package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          wheels=(*.whl)
+          test "${#wheels[@]}" -eq 1
+          name="${wheels[0]}"
+          version=$(cut -d- -f2 <<< "$name")
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir previous
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir previous
+            cmp "$name" "previous/$name" || { echo "Wheel changed. Bump the package version."; exit 1; }
+          else
+            gh release create "v$version" "$name" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$version" --notes "Wheel built and verified from $GITHUB_SHA."
+          fi
