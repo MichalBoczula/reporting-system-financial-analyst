@@ -1,4 +1,4 @@
-"""Financial comparisons from reconciled Sales and Production handoffs."""
+"""Financial comparisons from reconciled departmental handoffs."""
 
 import json
 from collections import defaultdict
@@ -8,14 +8,34 @@ from importlib.resources import files
 from urllib.parse import quote
 
 from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
-SCHEMA = json.loads(files(__package__).joinpath("handoffs.schema.json").read_text(), parse_float=Decimal)
+
+def schema(name):
+    return json.loads(files(__package__).joinpath(name).read_text(), parse_float=Decimal)
+
+
+SCHEMA = schema("handoffs.schema.json")
 INPUT = Draft202012Validator({**SCHEMA, "$ref": "#/$defs/FinanceInput"})
 OUTPUT = Draft202012Validator({**SCHEMA, "$ref": "#/$defs/FinanceOutput"})
+HR_FINANCE = schema("hr-finance.schema.json")
+REGISTRY = Registry().with_resources(
+    (
+        ("urn:reporting-system:handoffs:v1", Resource.from_contents(SCHEMA)),
+        ("urn:reporting-system:hr:handoffs:v1", Resource.from_contents(schema("hr-handoffs.schema.json"))),
+    )
+)
+HR_INPUT = Draft202012Validator({**HR_FINANCE, "$ref": "#/$defs/FinanceInput"}, registry=REGISTRY)
+HR_OUTPUT = Draft202012Validator({**HR_FINANCE, "$ref": "#/$defs/FinanceOutput"}, registry=REGISTRY)
+PERSONNEL = ("personnel_cost_pln", "included_in_production_pln", "additional_personnel_cost_pln")
 CENT = Decimal("0.01")
 SALES = ("net_units", "net_revenue_pln")
 PRODUCTION = ("good_units", "production_cost_pln", "direct_investment_pln")
 LABELS = {
+    "personnel_cost_pln": ("Total personnel cost", "PLN"),
+    "included_in_production_pln": ("Personnel cost in production", "PLN"),
+    "additional_personnel_cost_pln": ("Additional personnel cost", "PLN"),
+    "combined_cost_pln": ("Combined production and personnel cost", "PLN"),
     "net_units": ("Net units sold", "units"),
     "net_revenue_pln": ("Net revenue", "PLN"),
     "good_units": ("Good units produced", "units"),
@@ -49,7 +69,7 @@ def source_map(refs):
 def rounded(value):
     if value is None:
         return None
-    cents = value.quantize(CENT, rounding=ROUND_HALF_UP)
+    cents = Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
     result = int(cents) if cents == cents.to_integral_value() else float(cents)
     if Decimal(str(result)) != cents:
         raise ValueError("Amount exceeds lossless JSON numeric precision")
@@ -76,10 +96,13 @@ def analyze(payload: dict) -> dict:
     """Return a schema-valid FinanceOutput. Period bounds are inclusive calendar months."""
     # Parse decimal-valued JSON numbers once, preserving cent arithmetic during validation and summation.
     data = json.loads(json.dumps(payload, allow_nan=False), parse_float=Decimal)
-    INPUT.validate(data)
+    has_hr = "hr" in data
+    (HR_INPUT if has_hr else INPUT).validate(data)
     run_id = data["sales"]["run_id"]
     if data["production"]["run_id"] != run_id:
         raise ValueError("Sales and Production run IDs differ")
+    if has_hr and data["hr"]["run_id"] != run_id:
+        raise ValueError("HR and Finance run IDs differ")
     windows = {key: data[key] for key in ("period", "comparison")}
     if any(w["from_month"] > w["through_month"] for w in windows.values()):
         raise ValueError("A reporting window is reversed")
@@ -113,6 +136,24 @@ def analyze(payload: dict) -> dict:
     for row in data["production"]["plant_investments"]:
         ingest(row, {"plant_investment_pln": row["amount_pln"]}, None)
 
+    personnel = {}
+    if has_hr:
+        for row in data["hr"]["rows"]:
+            key = row["month"], row["cost_center_id"], row["cost_category"]
+            if key in personnel:
+                raise ValueError("Duplicate HR month, cost center and category")
+            if row["personnel_cost_pln"] != row["included_in_production_pln"] + row["additional_personnel_cost_pln"]:
+                raise ValueError("Personnel cost split does not reconcile")
+            personnel[key] = row
+            ingest(row, {k: row[k] for k in PERSONNEL}, None)
+        for group in totals.values():
+            production = group.get("production_cost_pln", Amount())
+            additional = group.get("additional_personnel_cost_pln", Amount())
+            if production.sources or additional.sources:
+                group["combined_cost_pln"].add(
+                    production.value + additional.value, production.sources | additional.sources
+                )
+
     metrics = {}
     findings = []
 
@@ -142,6 +183,15 @@ def analyze(payload: dict) -> dict:
     for (month, product), group in sorted(monthly.items()):
         for key, (value, refs) in summarize(group).items():
             emit(f"month/{month}/{quote(product, safe='')}", key, f"{month} · {product}", value, refs)
+    for (month, center, category), row in sorted(personnel.items()):
+        for measure in PERSONNEL:
+            emit(
+                f"hr/{month}/{center}/{category}",
+                measure,
+                f"{month} · {center} · {category}",
+                row[measure],
+                source_map(row["evidence"]),
+            )
     summary = {scope: summarize(group) for scope, group in totals.items()}
     for scope, values in summary.items():
         for key, (value, refs) in values.items():
@@ -186,5 +236,7 @@ def analyze(payload: dict) -> dict:
                 "The departmental handoffs do not establish an operational cause for this change.", [key], "unresolved"
             )
     report = {"run_id": run_id, **windows, "metrics": list(metrics.values()), "findings": findings}
-    OUTPUT.validate(report)
+    if has_hr:
+        report["departments"] = ["Sales", "Production", "HR"]
+    (HR_OUTPUT if has_hr else OUTPUT).validate(report)
     return report
